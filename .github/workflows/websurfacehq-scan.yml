@@ -15,19 +15,28 @@ jobs:
         run: |
           set -euo pipefail
           API=https://api.websurfacehq.com/api/v1/developer
-          SCAN_ID=$(curl -sf -X POST "$API/scans" \
+          if [ -z "${WSHQ_KEY:-}" ]; then echo "::error::WEBSURFACEHQ_API_KEY repository secret is empty. Add it in Settings > Secrets and variables > Actions."; exit 1; fi
+          case "${WSHQ_DOMAIN:-}" in ""|example.com|your-domain.example) echo "::error::Set WSHQ_DOMAIN to a domain verified in your WebSurfaceHQ account (not the placeholder)."; exit 1;; esac
+          RESP=$(curl -sS -w "\n%{http_code}" -X POST "$API/scans" \
             -H "Authorization: Bearer $WSHQ_KEY" \
             -H "Content-Type: application/json" \
-            -d "{\"domain\":\"$WSHQ_DOMAIN\"}" \
-            | python3 -c 'import json,sys;print(json.load(sys.stdin)["id"])')
+            -d "{\"domain\":\"$WSHQ_DOMAIN\"}") || { echo "::error::Could not reach the WebSurfaceHQ API."; exit 1; }
+          CODE=$(printf "%s" "$RESP" | tail -n 1)
+          BODY=$(printf "%s" "$RESP" | sed '$d')
+          if [ "$CODE" -lt 200 ] || [ "$CODE" -ge 300 ]; then echo "::error::Scan trigger failed (HTTP $CODE): $BODY"; exit 1; fi
+          SCAN_ID=$(printf "%s" "$BODY" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("id") or sys.exit("::error::Unexpected API response: "+str(d)))')
+          echo "Scan $SCAN_ID started for $WSHQ_DOMAIN"
           for i in $(seq 1 90); do
-            GATE=$(curl -sf "$API/scans/$SCAN_ID/gate?fail_on=P0,P1" \
-              -H "Authorization: Bearer $WSHQ_KEY" -H "X-WSHQ-Repo: $WSHQ_REPO")
-            PASSED=$(echo "$GATE" | python3 -c \
-              'import json,sys;print(json.load(sys.stdin)["passed"])')
+            RESP=$(curl -sS -w "\n%{http_code}" "$API/scans/$SCAN_ID/gate?fail_on=P0,P1" \
+              -H "Authorization: Bearer $WSHQ_KEY" -H "X-WSHQ-Repo: $WSHQ_REPO") || { echo "::error::Could not reach the WebSurfaceHQ API."; exit 1; }
+            CODE=$(printf "%s" "$RESP" | tail -n 1)
+            GATE=$(printf "%s" "$RESP" | sed '$d')
+            if [ "$CODE" -lt 200 ] || [ "$CODE" -ge 300 ]; then echo "::error::Gate check failed (HTTP $CODE): $GATE"; exit 1; fi
+            PASSED=$(printf "%s" "$GATE" | python3 -c 'import json,sys; print(json.load(sys.stdin)["passed"])')
             if [ "$PASSED" != "None" ]; then
-              echo "Gate result received (details in your dashboard)"; [ "$PASSED" = "True" ] || exit 1; exit 0
+              echo "Gate result received (details in your dashboard)"; [ "$PASSED" = "True" ] || { echo "Gate FAILED: open findings at or above the fail-on severity."; exit 1; }
+              exit 0
             fi
             sleep 20
           done
-          exit 1
+          echo "::error::Scan did not finish in time."; exit 1
