@@ -1,0 +1,33 @@
+# .github/workflows/websurfacehq-scan.yml
+name: WebSurfaceHQ scan
+on: { push: { branches: [main] }, workflow_dispatch: {} }
+permissions: {}
+concurrency: websurfacehq-scan
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger scan and check the gate
+        env:
+          WSHQ_KEY: ${{ secrets.WEBSURFACEHQ_API_KEY }}
+          WSHQ_DOMAIN: "potatomuzik.me"
+          WSHQ_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          API=https://api.websurfacehq.com/api/v1/developer
+          SCAN_ID=$(curl -sf -X POST "$API/scans" \
+            -H "Authorization: Bearer $WSHQ_KEY" \
+            -H "Content-Type: application/json" \
+            -d "{\"domain\":\"$WSHQ_DOMAIN\"}" \
+            | python3 -c 'import json,sys;print(json.load(sys.stdin)["id"])')
+          for i in $(seq 1 90); do
+            GATE=$(curl -sf "$API/scans/$SCAN_ID/gate?fail_on=P0,P1" \
+              -H "Authorization: Bearer $WSHQ_KEY" -H "X-WSHQ-Repo: $WSHQ_REPO")
+            PASSED=$(echo "$GATE" | python3 -c \
+              'import json,sys;print(json.load(sys.stdin)["passed"])')
+            if [ "$PASSED" != "None" ]; then
+              echo "Gate result received (details in your dashboard)"; [ "$PASSED" = "True" ] || exit 1; exit 0
+            fi
+            sleep 20
+          done
+          exit 1
